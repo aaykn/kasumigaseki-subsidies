@@ -189,7 +189,7 @@ const byA=(a,b)=>(b[4]==null?-Infinity:b[4])-(a[4]==null?-Infinity:a[4]);
 r=r.slice().sort($('rsort').value==='a'?byA:(a,b)=>a[2].localeCompare(b[2],'ja')||byA(a,b));
 rcur.view=r;let sum=0,isum=0,ind=0,none=0;const by=new Map();
 for(const x of r){const a=x[4];if(!x[7])ind++;if(a>0){if(x[7]){sum+=a;if(x[0]!=null&&(x[1]||!/^(その他|他|ほか)/.test(x[0]))){const k=x[1]||x[0];const o=by.get(k)||{x:x,s:0,c:0};o.s+=a;o.c++;by.set(k,o);}}else isum+=a;}else none++;}
-$('rsum').innerHTML='<div><b>'+r.length.toLocaleString('ja-JP')+'件</b><span>該当</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(国から直接・金額ありの行)</span></div><div><b>'+ind.toLocaleString('ja-JP')+'件</b><span>うち再委託・間接('+yen(isum)+'、合計に含めず)</span></div><div><b>'+none.toLocaleString('ja-JP')+'件</b><span>金額なし・0円以下</span></div>';
+$('rsum').innerHTML='<div><b>'+r.length.toLocaleString('ja-JP')+'件</b><span>該当</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(国から直接・金額ありの行)</span></div><div><b>'+yen(isum)+'</b><span>うち再委託・間接で回った額('+ind.toLocaleString('ja-JP')+'件、合計に含めず)</span></div><div><b>'+none.toLocaleString('ja-JP')+'件</b><span>金額なし・0円以下</span></div>';
 $('rtop').innerHTML=[...by.values()].sort((a,b)=>b.s-a.s).slice(0,10).map(o=>'<li>'+rname(o.x)+' — '+yen(o.s)+'('+o.c+'件)</li>').join('')||'<li>該当なし</li>';
 $('rrows').innerHTML='';rshown=0;rMore();}
 function rMore(){const r=rcur.view,end=Math.min(rshown+PAGE,r.length);let h='';
@@ -210,7 +210,7 @@ try{const b=h.slice(-2);if(!rccache[b]){const r=await fetch('data/rs/c/'+b+'.jso
 const d=rccache[b][h];if(!d)throw new Error('none');
 $('rcn').textContent=d[0];$('rcm').innerHTML='法人番号 '+gbiz(h)+'(gBizINFOの法人ページ)';rcrows=d[1];
 let sum=0,isum=0,ind=0;const mins=new Set();for(const x of rcrows){mins.add(x[0]);if(!x[6])ind++;if(x[4]>0){if(x[6])sum+=x[4];else isum+=x[4];}}
-$('rcsum').innerHTML='<div><b>'+rcrows.length.toLocaleString('ja-JP')+'件</b><span>支出</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(国から直接・金額ありの行)</span></div><div><b>'+ind.toLocaleString('ja-JP')+'件</b><span>うち再委託・間接('+yen(isum)+'、合計に含めず)</span></div><div><b>'+mins.size+'</b><span>府省庁の数</span></div>';
+$('rcsum').innerHTML='<div><b>'+rcrows.length.toLocaleString('ja-JP')+'件</b><span>支出</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(国から直接・金額ありの行)</span></div><div><b>'+yen(isum)+'</b><span>うち再委託・間接で回った額('+ind.toLocaleString('ja-JP')+'件、合計に含めず)</span></div><div><b>'+mins.size+'</b><span>府省庁の数</span></div>';
 rcshown=0;rcMore();}
 catch(e){$('rcn').textContent='読み込みに失敗しました。';}}
 function rcMore(){const end=Math.min(rcshown+PAGE,rcrows.length);let h='';

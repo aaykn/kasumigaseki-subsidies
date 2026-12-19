@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""gBizINFO「補助金情報」CSV(zip) から、省庁ごと・年ごとのJSONと、閲覧ページを作る。
+
+使い方:
+  data/ フォルダに gBizINFO の補助金情報 zip を1つ置いて  python build.py
+  -> docs/index.html と docs/data/*.json ができる(GitHub Pagesで公開)
+  data/rs/ フォルダに行政事業レビューの「5-1 支出先_支出情報」と「5-2 支出先_支出ブロックのつながり」の
+  zip を置くと、支出先(行政事業レビュー)のJSONも docs/data/rs/ に作る(無ければ作らない)。
+標準ライブラリだけで動く(追加インストール不要)。
+"""
+import csv
+import io
+import json
+import re
+import shutil
+import sys
+import unicodedata
+import zipfile
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).parent
+DATA_DIR = ROOT / "data"
+OUT = ROOT / "docs"
+JST = timezone(timedelta(hours=9))
+
+# 発行元 -> 親の省庁。ここに無い発行元は、そのまま1つの省庁として扱う。
+PARENT = {
+    "中小企業庁": "経済産業省",
+    "資源エネルギー庁": "経済産業省",
+    "特許庁": "経済産業省",
+    "林野庁": "農林水産省",
+    "水産庁": "農林水産省",
+    "国税庁": "財務省",
+    "原子力規制委員会": "環境省",
+    "宮内庁": "内閣府",
+}
+YEAR_MIN, YEAR_MAX = 2017, 2025  # これ以前/以降は1つにまとめる
+
+
+def find_zip():
+    zips = sorted(DATA_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime)
+    if not zips:
+        sys.exit("data/ フォルダに gBizINFO の補助金情報 zip を置いてください")
+    return zips[-1]
+
+
+def parse_amount(s):
+    s = (s or "").strip()
+    if not s:
+        return None
+    try:
+        return int(float(s))
+    except ValueError:
+        return None
+
+
+def year_key(date):
+    """証明日の年。日付が空欄・不正なものは 0(「日付なし」)にする。"""
+    try:
+        y = int(date[:4])
+    except (ValueError, TypeError):
+        return 0
+    return min(max(y, YEAR_MIN), YEAR_MAX)
+
+
+def main():
+    zpath = find_zip()
+    ministries = {}  # 親 -> {"subs": {発行元: 件数}, "years": {key: [records]}, "latest": str}
+    seen = set()
+    total = 0
+    with zipfile.ZipFile(zpath) as z:
+        name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+        with z.open(name) as raw:
+            import io
+            reader = csv.DictReader(io.TextIOWrapper(raw, encoding="utf-8-sig", newline=""))
+            for r in reader:
+                issuer = (r.get("発行元") or "").strip() or "不明"
+                parent = PARENT.get(issuer, issuer)
+                amount = parse_amount(r.get("金額"))
+                date = (r.get("証明日") or "").strip()
+                key = (r.get("法人番号"), r.get("名称"), amount, date, issuer)
+                if key in seen:
+                    continue
+                seen.add(key)
+                m = ministries.setdefault(parent, {"subs": {}, "years": {}, "latest": ""})
+                m["subs"][issuer] = m["subs"].get(issuer, 0) + 1
+                if date > m["latest"]:
+                    m["latest"] = date
+                m["years"].setdefault(year_key(date), []).append(
+                    [(r.get("商号または名称") or "").strip(), r.get("法人番号"), (r.get("名称") or "").strip(), amount, date, issuer]
+                )
+                total += 1
+
+    # 出力先を作り直す(古い分割ファイルが残らないように)
+    if (OUT / "data").exists():
+        shutil.rmtree(OUT / "data")
+    (OUT / "data").mkdir(parents=True, exist_ok=True)
+
+    order = sorted(ministries, key=lambda k: -sum(ministries[k]["subs"].values()))
+    manifest = {
+        "generated": datetime.now(JST).strftime("%Y-%m-%d"),
+        "source": zpath.name,
+        "total": total,
+        "ministries": [],
+    }
+    for i, name in enumerate(order, 1):
+        m = ministries[name]
+        mid = f"m{i}"
+        subs = sorted(m["subs"].items(), key=lambda kv: (kv[0] != name, -kv[1]))  # 本省を先頭に
+        sub_names = [s for s, _ in subs]
+        years = []
+        for y in sorted(m["years"], reverse=True):
+            recs = m["years"][y]
+            for rec in recs:  # 発行元は番号にして軽くする
+                rec[5] = sub_names.index(rec[5])
+            (OUT / "data" / f"{mid}_{y}.json").write_text(
+                json.dumps(recs, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            label = "日付なし" if y == 0 else (f"{y}年以前" if y == YEAR_MIN else (f"{y}年以降" if y == YEAR_MAX else f"{y}年"))
+            years.append({"key": str(y), "label": label, "count": len(recs)})
+        manifest["ministries"].append({
+            "id": mid, "name": name, "count": sum(m["subs"].values()), "latest": m["latest"],
+            "subs": [{"name": s, "count": c} for s, c in subs], "years": years,
+        })
+
+    # 交付先ごとの索引(法人番号の下2桁で100ファイルに分ける)。
+    # {法人番号: [名称, [[省庁の番号, 発行元の番号, 日付, 事業名, 金額], ...]]}
+    # 名称は日付が一番新しい行のものを使う。
+    corps = {}
+    for mi, name in enumerate(order):
+        for recs in ministries[name]["years"].values():
+            for rec in recs:
+                h = (rec[1] or "").strip()
+                if not h:
+                    continue
+                c = corps.setdefault(h, ["", [], ""])
+                c[1].append([mi, rec[5], rec[4], rec[2], rec[3]])
+                if not c[0] or rec[4] > c[2]:
+                    c[0], c[2] = rec[0], rec[4]
+    buckets = {}
+    for h, (nm, rows, _) in corps.items():
+        rows.sort(key=lambda x: x[2], reverse=True)
+        buckets.setdefault(h[-2:], {})[h] = [nm, rows]
+    (OUT / "data" / "c").mkdir()
+    for b, d in buckets.items():
+        (OUT / "data" / "c" / f"{b}.json").write_text(
+            json.dumps(d, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    manifest["corps"] = len(corps)
+
+    (OUT / "data" / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    build_rs()
+    (OUT / "index.html").write_text((ROOT / "template.html").read_text(encoding="utf-8"), encoding="utf-8")
+    print(f"ok: {total} rows, {len(order)} ministries, source={zpath.name}")
+
+
+# ---------------------------------------------------------------------------
+# 支出先(行政事業レビュー見える化サイト https://rssystem.go.jp のCSV)
+# ---------------------------------------------------------------------------
+RS_DIR = DATA_DIR / "rs"
+# 府省庁の欄では本省と同じ名前で出てくる外局(「局・庁」の欄で見分ける)
+RS_GAIKYOKU = {"中小企業庁", "資源エネルギー庁", "出入国在留管理庁", "防衛装備庁"}
+# 法人番号がない支出先のうち、これを含む名前は機関・団体・まとめ行として表示する。
+# 含まないものは個人名の可能性があるので名前を出さない。
+RS_ORG = re.compile(
+    r"省|庁|局|府|県|都|道|市|区|町|村|会|法人|会社|大学|学校|機構|センター|協会|組合|研究所|病院|機関|事務所|団体"
+    r"|政府|銀行|公社|公団|財団|社団|委員|本部|部|課|署|所|校|園|館|院|者|等|その他|企業|事業|国|社|基金|連合"
+    r"|グループ|ほか|他|各|件|株|有限|合同|共同体|JV|Inc|Ltd|LLC|Corp|Co\.|University|GmbH|Limited|Association"
+    r"|Institute|Foundation|Bank|Fund|Organization|Program|Office|Agency|Center|Centre|Council|Commission"
+    r"|Ministry|Government|Embassy|Trust|Society|Federation|Union|Network|Group|Partners|School|College"
+    r"|Hospital|\bUN|WHO|OECD|IAEA|UNICEF|UNDP|WFP|UNHCR|CDC"
+    r"|業務|費|金|勘定|額|示達|プロジェクト|プラットフォーム|システム|ネットワーク|構築|整備|ブロック|セグメント", re.I)
+RS_DEFAULT_TYPE = "補助金等交付"
+
+
+def rs_read(zpath):
+    """zipの中のCSVを1つ読む(UTF-8、BOM付き)。列名で 5-1 か 5-2 かを見分ける。"""
+    with zipfile.ZipFile(zpath) as z:
+        name = next((n for n in z.namelist() if n.lower().endswith(".csv")), None)
+        if not name:
+            return None, []
+        text = z.read(name).decode("utf-8-sig")
+    rows = list(csv.DictReader(io.StringIO(text, newline="")))
+    if not rows:
+        return None, []
+    if "契約方式等" in rows[0]:
+        return "spend", rows
+    if "担当組織からの支出" in rows[0]:
+        return "links", rows
+    return None, []
+
+
+def rs_name_ok(name, hojin):
+    if re.fullmatch(r"\d{13}", hojin):
+        return True
+    return bool(RS_ORG.search(unicodedata.normalize("NFKC", name)))
+
+
+def build_rs():
+    out = OUT / "data" / "rs"
+    if not RS_DIR.is_dir():
+        return
+    spend = links = None
+    names = {}
+    for zp in sorted(RS_DIR.glob("*.zip")):
+        kind, rows = rs_read(zp)
+        if kind == "spend":
+            spend, names["spend"] = rows, zp.name
+        elif kind == "links":
+            links, names["links"] = rows, zp.name
+    if spend is None or links is None:
+        print("rs: data/rs/ に 5-1 と 5-2 の zip がそろっていないので、支出先は作りません")
+        return
+
+    # 国から直接のブロック: 5-2 で「担当組織からの支出」が TRUE のつながりの行き先。
+    # 5-2 にどこからのつながりも書かれていないブロックは、ほかのブロックから受け取っていないので国から直接として扱う。
+    direct, incoming = set(), set()
+    for e in links:
+        b = (e.get("支出先の支出先ブロック") or "").strip()
+        if not b:
+            continue
+        k = (e["予算事業ID"], b)
+        incoming.add(k)
+        if (e.get("担当組織からの支出") or "").strip().upper() == "TRUE":
+            direct.add(k)
+
+    year = spend[0].get("事業年度", "")
+    types, mins = {}, {}
+    skipped = 0
+    for r in spend:
+        if not (r.get("支出先名") or "").strip() and parse_amount(r.get("金額")) is None:
+            skipped += 1  # 支出先名も金額もない行(ブロックだけの行)は載せない
+            continue
+        parent = (r.get("政策所管府省庁") or r.get("府省庁") or "").strip() or "不明"
+        dept = (r.get("府省庁") or "").strip()
+        kyoku = (r.get("局・庁") or "").strip()
+        if dept and dept != parent:
+            sub = dept.replace(parent, "", 1).strip(" \u3000") or dept
+        elif kyoku in RS_GAIKYOKU:
+            sub = kyoku
+        else:
+            sub = parent
+        t = (r.get("契約方式等") or "").strip() or "(記載なし)"
+        types[t] = types.get(t, 0) + 1
+        hojin = (r.get("法人番号") or "").strip()
+        name = (r.get("支出先名") or "").strip()
+        shown = rs_name_ok(name, hojin)
+        gaiyo = (r.get("契約概要") or "").strip()
+        if not shown and name:
+            gaiyo = gaiyo.replace(name, "(非表示)")
+        k = (r["予算事業ID"], (r.get("支出先ブロック番号") or "").strip())
+        is_direct = 1 if (k in direct or k not in incoming) else 0
+        if "競争契約" in t:
+            bid, rate = (r.get("入札者数") or "").strip(), (r.get("落札率（％）") or "").strip()
+            rate = f"{float(rate):g}" if rate else ""
+        else:
+            bid = rate = ""
+        m = mins.setdefault(parent, {"subs": {}, "rows": [], "types": {}})
+        m["subs"][sub] = m["subs"].get(sub, 0) + 1
+        m["types"][t] = m["types"].get(t, 0) + 1
+        m["rows"].append([name if shown else None, hojin, (r.get("事業名") or "").strip(), gaiyo,
+                          parse_amount(r.get("金額")), t, sub, is_direct, bid, rate])
+
+    type_names = [t for t, _ in sorted(types.items(), key=lambda kv: -kv[1])]
+    tix = {t: i for i, t in enumerate(type_names)}
+    out.mkdir(parents=True, exist_ok=True)
+    order = sorted(mins, key=lambda k: -len(mins[k]["rows"]))
+    manifest = {
+        "generated": datetime.now(JST).strftime("%Y-%m-%d"),
+        "source": [names["spend"], names["links"]],
+        "year": year,
+        "total": len(spend) - skipped,
+        "types": [{"name": t, "count": types[t]} for t in type_names],
+        "default_type": tix.get(RS_DEFAULT_TYPE, -1),
+        "ministries": [],
+    }
+    corps = {}
+    for mi, name in enumerate(order):
+        m = mins[name]
+        mid = f"r{mi + 1}"
+        subs = sorted(m["subs"].items(), key=lambda kv: (kv[0] != name, -kv[1]))  # 本省を先頭に
+        six = {s: i for i, (s, _) in enumerate(subs)}
+        # 補助金等交付(最初に表示する分)とそれ以外に分けて、最初の読み込みを軽くする
+        parts = {"h": [], "o": []}
+        for rec in m["rows"]:
+            rec[5], rec[6] = tix[rec[5]], six[rec[6]]
+            parts["h" if rec[5] == manifest["default_type"] else "o"].append(rec)
+            if re.fullmatch(r"\d{13}", rec[1]) and rec[0]:
+                c = corps.setdefault(rec[1], [{}, []])
+                c[0][rec[0]] = c[0].get(rec[0], 0) + 1
+                c[1].append([mi, rec[6], rec[2], rec[3], rec[4], rec[5], rec[7]])
+        for key, recs in parts.items():
+            projs, pix = [], {}
+            for rec in recs:  # 事業名は1ファイルの中で番号にして軽くする
+                p = rec[2]
+                if p not in pix:
+                    pix[p] = len(projs)
+                    projs.append(p)
+            data = {"p": projs, "r": [rec[:2] + [pix[rec[2]]] + rec[3:] for rec in recs]}
+            (out / f"{mid}_{key}.json").write_text(
+                json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        manifest["ministries"].append({
+            "id": mid, "name": name, "count": len(m["rows"]),
+            "subs": [{"name": s, "count": c} for s, c in subs],
+            "types": [m["types"].get(t, 0) for t in type_names],
+        })
+
+    # 支出先ごとの索引(法人番号の下2桁で100ファイル)。名前はいちばん多く使われているもの。
+    # {法人番号: [名前, [[省庁の番号, 外局等の番号, 事業名, 契約概要, 金額, 種類の番号, 国から直接=1], ...]]}
+    buckets = {}
+    for h, (nm, rows) in corps.items():
+        rows.sort(key=lambda x: -(x[4] or 0))
+        buckets.setdefault(h[-2:], {})[h] = [max(nm.items(), key=lambda kv: kv[1])[0], rows]
+    (out / "c").mkdir(exist_ok=True)
+    for b, d in buckets.items():
+        (out / "c" / f"{b}.json").write_text(
+            json.dumps(d, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    manifest["corps"] = len(corps)
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    nd = sum(1 for m in mins.values() for r in m["rows"] if not r[7])
+    print(f"rs: {len(spend) - skipped} rows ({nd} 再委託・間接, 支出先名も金額もない {skipped} 行は除外), "
+          f"{len(order)} ministries, {len(corps)} corps")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>補助金 交付先一覧(省庁別)</title>
+<style>
+:root{--bg:#fff;--fg:#1d2433;--mut:#5b6475;--line:#e6e7ea;--acc:#14213d;--accfg:#fff;--warn:#fff8ee;--warnl:#f0d9b8;--warnfg:#7a3f00;--card:#f4f6fa}
+@media(prefers-color-scheme:dark){:root{--bg:#15171c;--fg:#e8eaf0;--mut:#9aa3b5;--line:#2a2e38;--acc:#2b3b66;--accfg:#fff;--warn:#2a2218;--warnl:#4a3a22;--warnfg:#ffd9a3;--card:#1e222b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.6 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:28px 20px 56px}
+h1{margin:0 0 4px;font-size:26px}h2{font-size:16px;margin:24px 0 8px}
+.meta{color:var(--mut);font-size:13px;margin:4px 0}
+.note{background:var(--warn);border:1px solid var(--warnl);color:var(--warnfg);border-radius:10px;padding:10px 14px;font-size:13px;margin:14px 0}
+.bar{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+.bar label{display:flex;flex-direction:column;font-size:12px;color:var(--mut);gap:3px}
+select,input[type=search]{font:inherit;font-size:15px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);min-width:150px}
+input[type=search]{min-width:240px}
+.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0}
+.sum div{background:var(--card);border-radius:10px;padding:10px 14px}
+.sum b{display:block;font-size:20px}.sum span{font-size:12px;color:var(--mut)}
+table{width:100%;border-collapse:collapse}
+th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;padding:6px;border-bottom:2px solid var(--line)}
+td{padding:8px 6px;border-bottom:1px solid var(--line);font-size:14px;vertical-align:top}
+td.d{white-space:nowrap;color:var(--mut);font-size:13px}td.a{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.s{color:var(--mut);font-size:12px}.hi{color:var(--warnfg);font-size:12px}
+button{font:inherit;padding:9px 18px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+details{margin:10px 0}summary{cursor:pointer;color:var(--mut);font-size:14px}
+ol{margin:8px 0;padding-left:22px;font-size:14px}
+a{color:inherit}
+.cp{all:unset;cursor:pointer;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+.cp:hover,.cp:focus-visible{text-decoration-color:currentColor}
+.tools{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+dialog{width:min(900px,94vw);max-height:88vh;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.dh{position:sticky;top:0;background:var(--bg);padding:16px 20px 8px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.dh h2{margin:0;font-size:18px}
+.db{padding:8px 20px 20px}
+td.n{white-space:nowrap}
+@media(max-width:700px){main{padding:16px}td.d{display:none}th:first-child{display:none}input[type=search]{min-width:100%}}
+</style></head><body><main>
+<h1>補助金 交付先一覧(省庁別)</h1>
+<p class="meta">gBizINFO(経済産業省)が公開している「補助金情報」をもとに、省庁ごとに交付先を見られるようにしたものです。データ元: <span id="src"></span>(取得日 <span id="gen"></span>)</p>
+<div class="note"><b>ご注意</b> このデータは、政府が公表した補助金情報の<b>一部</b>です。網羅的ではなく、省庁によって収録件数も最新の日付も大きく異なります。金額は元データの値のままで、事業全体の枠や基金の額が入っている場合があります。内容は必ず元の資料で確認してください。</div>
+<div class="bar">
+<label>省庁<select id="min"></select></label>
+<label>年度(証明日の年)<select id="yr"></select></label>
+<label>発行元<select id="sub"></select></label>
+<label>並び順<select id="sort"><option value="a">金額の大きい順</option><option value="d">日付の新しい順</option></select></label>
+<label>検索<input type="search" id="q" placeholder="交付先・事業名"></label>
+</div>
+<div id="warn"></div>
+<div class="sum" id="sum"></div>
+<details><summary>金額の合計が大きい交付先 上位10</summary><ol id="top"></ol></details>
+<table><thead><tr><th>日付</th><th>交付先</th><th>事業名</th><th style="text-align:right">金額</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="tools"><p class="meta" id="cnt"></p><button id="csv" hidden>この条件でCSVをダウンロード</button></div>
+<button id="more" hidden>さらに200件表示</button>
+</main>
+<dialog id="corp"><div class="dh"><div><h2 id="cn"></h2><div class="meta" id="cm"></div></div><button id="cx">閉じる</button></div>
+<div class="db"><p class="meta">この交付先が、このサイトに収録しているすべての省庁から受けた交付です(データの範囲は省庁ごとに違います)。</p>
+<div class="sum" id="csum"></div>
+<table><thead><tr><th>日付</th><th>省庁・発行元</th><th>事業名</th><th style="text-align:right">金額</th></tr></thead><tbody id="crows"></tbody></table>
+<p class="meta" id="ccnt"></p><button id="cmore" hidden>さらに200件表示</button></div></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const yen=n=>n>=1e12?(n/1e12).toFixed(2)+'兆円':n>=1e8?(n/1e8).toFixed(1)+'億円':n>=1e4?Math.round(n/1e4).toLocaleString('ja-JP')+'万円':n.toLocaleString('ja-JP')+'円';
+const BIG=1e12,PAGE=200;
+let M,cur,rows=[],shown=0;const cache={};
+async function load(mid,key){const k=mid+'_'+key;if(!cache[k]){const r=await fetch('data/'+k+'.json');if(!r.ok)throw new Error(r.status);cache[k]=await r.json();}return cache[k];}
+function fill(sel,opts){sel.innerHTML=opts.map(o=>'<option value="'+esc(o[0])+'">'+esc(o[1])+'</option>').join('');}
+function pickMin(){cur=M.ministries.find(m=>m.id===$('min').value);
+fill($('yr'),cur.years.map(y=>[y.key,y.label+'('+y.count.toLocaleString('ja-JP')+'件)']).concat([['all','すべての年(読み込みに時間がかかります)']]));
+fill($('sub'),[['all','すべて']].concat(cur.subs.map((s,i)=>[String(i),s.name+(i===0&&cur.subs.length>1?'(本省)':'')+' '+s.count.toLocaleString('ja-JP')+'件'])));
+const ys=cur.years.filter(y=>y.key!=='0'),mx=Math.max.apply(null,ys.map(y=>y.count)),dy=ys.find(y=>y.count>=mx*0.2);if(dy)$('yr').value=dy.key;
+$('sub').parentElement.hidden=cur.subs.length<2;
+const old=(new Date(M.generated)-new Date(cur.latest))/864e5>365;
+$('warn').innerHTML='<p class="meta">この省庁の収録: '+cur.count.toLocaleString('ja-JP')+'件 / データの最新日: '+esc(cur.latest||'不明')+'</p>'+(old?'<div class="note">この省庁のデータは最新日が1年以上前です。最近の交付先は、このサイトには載っていません。</div>':'');
+return refresh();}
+async function refresh(){$('rows').innerHTML='<tr><td colspan="4" class="meta">読み込み中…</td></tr>';
+try{const keys=$('yr').value==='all'?cur.years.map(y=>y.key):[$('yr').value];
+const parts=await Promise.all(keys.map(k=>load(cur.id,k)));rows=[].concat.apply([],parts);}
+catch(e){$('rows').innerHTML='<tr><td colspan="4" class="meta">読み込みに失敗しました。</td></tr>';return;}
+draw();}
+function draw(){const sub=$('sub').value,q=$('q').value.trim().toLowerCase();
+let r=rows.filter(x=>(sub==='all'||x[5]===+sub)&&(!q||(x[0]+' '+x[2]).toLowerCase().includes(q)));
+r=r.slice().sort($('sort').value==='a'?(a,b)=>(b[3]||0)-(a[3]||0):(a,b)=>b[4].localeCompare(a[4]));
+cur.view=r;let sum=0,none=0,big=0;const by=new Map();
+for(const x of r){if(x[3]>0){sum+=x[3];if(x[3]>=BIG)big++;const k=x[1]||x[0];const o=by.get(k)||{n:x[0],h:x[1],s:0,c:0};o.s+=x[3];o.c++;by.set(k,o);}else none++;}
+$('sum').innerHTML='<div><b>'+r.length.toLocaleString('ja-JP')+'件</b><span>該当</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(金額ありの行)</span></div><div><b>'+none.toLocaleString('ja-JP')+'件</b><span>金額なし・0円以下</span></div>'+(big?'<div><b>'+big+'件</b><span>1兆円以上を含む(元資料で要確認)</span></div>':'');
+$('top').innerHTML=[...by.values()].sort((a,b)=>b.s-a.s).slice(0,10).map(o=>'<li>'+who(o.n,o.h)+' — '+yen(o.s)+'('+o.c+'件)</li>').join('')||'<li>該当なし</li>';
+$('rows').innerHTML='';shown=0;more();}
+function more(){const r=cur.view,end=Math.min(shown+PAGE,r.length);let h='';
+for(let i=shown;i<end;i++){const x=r[i],a=x[3]>0?'<span title="'+x[3].toLocaleString('ja-JP')+'円">'+yen(x[3])+'</span>'+(x[3]>=BIG?'<div class="hi">1兆円以上:元資料で確認</div>':''):'<span class="s">—</span>';
+h+='<tr><td class="d">'+esc(x[4])+'</td><td>'+who(x[0],x[1])+'<div class="s">法人番号 '+gbiz(x[1])+'</div></td><td>'+esc(x[2])+(cur.subs.length>1?'<div class="s">'+esc(cur.subs[x[5]].name)+'</div>':'')+'</td><td class="a">'+a+'</td></tr>';}
+$('rows').insertAdjacentHTML('beforeend',h);shown=end;
+$('cnt').textContent=r.length?shown.toLocaleString('ja-JP')+' / '+r.length.toLocaleString('ja-JP')+' 件を表示':'該当なし';
+$('more').hidden=shown>=r.length;$('csv').hidden=!r.length;}
+// A: 法人番号 → gBizINFOの法人ページ / B: 交付先名 → この交付先の全交付
+function gbiz(h){return /^\d{13}$/.test(h||'')?'<a href="https://info.gbiz.go.jp/hojin/ichiran?hojinBango='+h+'" target="_blank" rel="noopener">'+h+'</a>':esc(h);}
+function who(n,h){return /^\d{13}$/.test(h||'')?'<button type="button" class="cp" data-h="'+h+'">'+esc(n)+'</button>':esc(n);}
+// C: いまの絞り込み結果をCSVに(Excelで開けるようBOM付き。=+-@で始まる文字は先頭に ' を付ける)
+function cell(v){if(typeof v==='number')return String(v);v=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';}
+function csv(){const yl=$('yr').options[$('yr').selectedIndex].text.replace(/[((].*$/,'');
+const lines=[['日付','交付先','法人番号','事業名','金額(円)','発行元','省庁'].map(cell).join(',')];
+for(const x of cur.view)lines.push([x[4],x[0],x[1],x[2],x[3]==null?'':x[3],cur.subs[x[5]].name,cur.name].map(cell).join(','));
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')+'\r\n'],{type:'text/csv'}));
+a.download='補助金_'+cur.name+'_'+yl+'.csv';document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
+const ccache={};let crows=[],cshown=0;
+async function openCorp(h){const dlg=$('corp');$('cn').textContent='読み込み中…';$('cm').innerHTML='';$('csum').innerHTML='';$('crows').innerHTML='';$('ccnt').textContent='';$('cmore').hidden=true;
+if(!dlg.open)dlg.showModal();
+try{const b=h.slice(-2);if(!ccache[b]){const r=await fetch('data/c/'+b+'.json');if(!r.ok)throw new Error(r.status);ccache[b]=await r.json();}
+const d=ccache[b][h];if(!d)throw new Error('none');
+$('cn').textContent=d[0];$('cm').innerHTML='法人番号 '+gbiz(h)+'(gBizINFOの法人ページ)';crows=d[1];
+let sum=0,none=0;const mins=new Set();for(const x of crows){mins.add(x[0]);if(x[4]>0)sum+=x[4];else none++;}
+$('csum').innerHTML='<div><b>'+crows.length.toLocaleString('ja-JP')+'件</b><span>交付</span></div><div><b>'+yen(sum)+'</b><span>金額の合計(金額ありの行)</span></div><div><b>'+mins.size+'</b><span>省庁の数</span></div>'+(none?'<div><b>'+none.toLocaleString('ja-JP')+'件</b><span>金額なし・0円以下</span></div>':'');
+cshown=0;cmore();}
+catch(e){$('cn').textContent='読み込みに失敗しました。';}}
+function cmore(){const end=Math.min(cshown+PAGE,crows.length);let h='';
+for(let i=cshown;i<end;i++){const x=crows[i],m=M.ministries[x[0]],s=m.subs[x[1]].name,a=x[4]>0?'<span title="'+x[4].toLocaleString('ja-JP')+'円">'+yen(x[4])+'</span>'+(x[4]>=BIG?'<div class="hi">1兆円以上:元資料で確認</div>':''):'<span class="s">—</span>';
+h+='<tr><td class="d">'+esc(x[2]||'日付なし')+'</td><td class="n">'+esc(m.name)+(s!==m.name?'<div class="s">'+esc(s)+'</div>':'')+'</td><td>'+esc(x[3])+'</td><td class="a">'+a+'</td></tr>';}
+$('crows').insertAdjacentHTML('beforeend',h);cshown=end;
+$('ccnt').textContent=cshown.toLocaleString('ja-JP')+' / '+crows.length.toLocaleString('ja-JP')+' 件を表示';$('cmore').hidden=cshown>=crows.length;}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-h]');if(t)openCorp(t.dataset.h);});
+$('cx').onclick=()=>$('corp').close();$('cmore').onclick=cmore;
+$('corp').addEventListener('click',e=>{if(e.target===$('corp'))$('corp').close();});
+(async()=>{try{M=await (await fetch('data/manifest.json')).json();}catch(e){$('warn').textContent='データを読み込めませんでした。';return;}
+$('src').textContent=M.source;$('gen').textContent=M.generated;
+fill($('min'),M.ministries.map(m=>[m.id,m.name+'('+m.count.toLocaleString('ja-JP')+'件)']));
+const k=M.ministries.find(m=>m.name==='経済産業省');if(k)$('min').value=k.id;
+$('min').onchange=pickMin;$('yr').onchange=refresh;$('sub').onchange=draw;$('sort').onchange=draw;$('q').oninput=draw;$('more').onclick=more;$('csv').onclick=csv;
+pickMin();})();
+</script></body></html>
